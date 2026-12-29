@@ -23,6 +23,8 @@ internal static class SuggestCards
         DrawStatusCard(board, auto);
         ImGui.Spacing();
         DrawRecommendationCard(board);
+        ImGui.Spacing();
+        DrawWinningCard(board);
     }
 
     // ---- card sizes (the bound ImGui has no auto-resize child flag) ----
@@ -135,9 +137,12 @@ internal static class SuggestCards
 
             if (shown == 0)
             {
-                ImGui.TextColored(Styling.TextDim, board.Present
-                    ? "Waiting for your turn or a call…"
-                    : "Open a Doman Mahjong table to see recommendations.");
+                if (board.Phase == BoardPhase.CallOffered && board.CallProblem is { } problem)
+                    ImGui.TextColored(Styling.AccentAmber, $"Call offered, no recommendation: {problem}.");
+                else
+                    ImGui.TextColored(Styling.TextDim, board.Present
+                        ? "Waiting for your turn or a call…"
+                        : "Open a Doman Mahjong table to see recommendations.");
             }
 
             for (int i = 0; i < shown; i++)
@@ -222,6 +227,109 @@ internal static class SuggestCards
         MoveKind.Tsumo => "Tsumo",
         _ => o.Kind.ToString(),
     };
+
+    // ---- Winning tiles -------------------------------------------------------------
+
+    private const int MaxWinRows = 6;
+
+    private static float WinningHeight(WinningTilesReport? w)
+    {
+        float scale = ImGuiHelpers.GlobalScale;
+        float line = ImGui.GetTextLineHeightWithSpacing();
+        int rows = w is { Tiles.Count: > 0 } ? Math.Min(MaxWinRows, w.Tiles.Count) : 0;
+        float body = rows > 0 ? rows * (46f * scale + ImGui.GetStyle().ItemSpacing.Y) + (w!.Tiles.Count > MaxWinRows ? line : 0f) : line;
+        return line * 1.4f + body + 22f * scale;
+    }
+
+    private static void DrawWinningCard(LiveBoard board)
+    {
+        WinningTilesReport? w = board.Winning;
+        using var style = Styling.PushCardStyle();
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, Styling.CardBg);
+        ImGui.PushStyleColor(ImGuiCol.Border, Styling.BorderDim);
+        if (ImGui.BeginChild("##akx_win", new Vector2(0, WinningHeight(w)), true))
+        {
+            string right = w is { Shanten: 0, TotalLeft: > 0 }
+                ? $"{w.TotalLeft} left · {w.TotalProbability * 100:0.#}%"
+                : string.Empty;
+            Header("Winning tiles", right, Styling.AccentMint, dot: false);
+
+            if (w is null)
+            {
+                ImGui.TextColored(Styling.TextDim, board.Present ? "Waiting for your hand…" : "Open a Doman Mahjong table.");
+            }
+            else if (w.Shanten != 0)
+            {
+                string s = w.Shanten > 0 ? $"{w.Shanten}-shanten" : "no wait";
+                ImGui.TextColored(Styling.TextDim, w.AfterDiscard >= 0
+                    ? $"Not tenpai after discarding {Tiles.Name(w.AfterDiscard)} ({s})."
+                    : $"Not tenpai yet ({s}).");
+            }
+            else
+            {
+                if (w.AfterDiscard >= 0)
+                    ImGui.TextColored(Styling.TextMuted, $"After discarding {Tiles.Name(w.AfterDiscard)} · chance per draw from {w.Unseen} unseen tiles");
+                else
+                    ImGui.TextColored(Styling.TextMuted, $"Chance per draw from {w.Unseen} unseen tiles");
+
+                int shown = Math.Min(MaxWinRows, w.Tiles.Count);
+                for (int i = 0; i < shown; i++)
+                    DrawWinRow(w.Tiles[i], w.Unseen);
+                if (w.Tiles.Count > shown)
+                    ImGui.TextColored(Styling.TextMuted, $"+{w.Tiles.Count - shown} more");
+            }
+        }
+
+        ImGui.EndChild();
+        ImGui.PopStyleColor(2);
+    }
+
+    private static void DrawWinRow(WinningTile tile, int unseen)
+    {
+        ImDrawListPtr dl = ImGui.GetWindowDrawList();
+        float scale = ImGuiHelpers.GlobalScale;
+        float rowH = 46f * scale;
+        Vector2 min = ImGui.GetCursorScreenPos();
+        float width = ImGui.GetContentRegionAvail().X;
+        Vector2 max = min + new Vector2(width, rowH);
+        float midY = min.Y + rowH * 0.5f;
+        bool live = tile.HasYaku && tile.Left > 0;
+        Vector4 text = live ? Styling.TextStrong : Styling.TextMuted;
+
+        float x = min.X + 6f * scale;
+        float th = 38f * scale;
+        if (DrawTileAt(tile.Tile, new Vector2(x, midY - th * 0.5f), th))
+            x += th * 0.74f + 10f * scale;
+        else
+        {
+            string name = Tiles.Name(tile.Tile);
+            dl.AddText(new Vector2(x, midY - ImGui.GetTextLineHeight() * 0.5f), ImGui.GetColorU32(text), name);
+            x += ImGui.CalcTextSize(name).X + 10f * scale;
+        }
+
+        string left = tile.HasYaku ? $"{tile.Left} left" : "no yaku";
+        dl.AddText(new Vector2(x, midY - ImGui.GetTextLineHeight() * 0.5f), ImGui.GetColorU32(live ? Styling.TextSecondary : Styling.TextMuted), left);
+
+        string pct = $"{tile.Probability * 100:0.#}%";
+        float pw = ImGui.CalcTextSize(pct).X;
+        dl.AddText(new Vector2(max.X - pw - 8f * scale, midY - ImGui.GetTextLineHeight() * 0.5f), ImGui.GetColorU32(text), pct);
+
+        // Bar: this tile's share of a certain draw (scaled so the best tile fills ~the width)
+        float barLeft = x + ImGui.CalcTextSize("00 left").X + 12f * scale;
+        float barRight = max.X - pw - 18f * scale;
+        if (barRight - barLeft > 20f * scale)
+        {
+            float barH = 5f * scale;
+            Vector2 b0 = new(barLeft, midY - barH * 0.5f);
+            Vector2 b1 = new(barRight, midY + barH * 0.5f);
+            dl.AddRectFilled(b0, b1, ImGui.GetColorU32(Styling.SliderBg), barH);
+            float fill = Math.Clamp((float)tile.Probability * 6f, 0f, 1f);
+            if (live && fill > 0.01f)
+                dl.AddRectFilled(b0, new Vector2(b0.X + (b1.X - b0.X) * fill, b1.Y), ImGui.GetColorU32(Styling.AccentMint), barH);
+        }
+
+        ImGui.Dummy(new Vector2(width, rowH));
+    }
 
     // ---- small widgets -------------------------------------------------------------
 

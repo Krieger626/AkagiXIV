@@ -437,16 +437,45 @@ internal sealed class AutoPlayController : IDisposable
     private CallDecision MaybeUpgradeToPon(IReadOnlyList<ActionOption> options, CallDecision pass)
     {
         int pon = FindOption(options, "Pon");
-        if (pon < 0 || lastDiscardTile < 0)
+        if (pon < 0)
             return pass;
 
+        // A garbled live read falls back to the last cleanly read waiting hand (an opponent's discard does not change ours).
+        string handNote = string.Empty;
         if (!EmjBoardReader.TryReadHand(out HandSnapshot snap) || snap.TilesRead != 13 - 3 * snap.MeldCount)
-            return pass;
+        {
+            if (!EmjBoardReader.TryGetLastGoodWaitingHand(out snap))
+            {
+                WarnOnce("call: Pon offered but the hand could not be read; passing.");
+                return pass;
+            }
+
+            handNote = " (remembered hand)";
+        }
 
         BoardSnapshot? board = EmjBoardReader.TryReadBoard();
-        bool take = Plugin.Instance.Brain.Current.ShouldPon(Brain.BuildPon(snap, board, lastDiscardTile));
+        int tile = CallTileResolver.Resolve(lastDiscardTile, snap, board, ponOffered: true, out string how);
+        if (tile < 0)
+        {
+            WarnOnce($"call: Pon offered but {how}; passing.");
+            return pass;
+        }
 
-        return take ? new CallDecision(pon, $"pon {Tiles.Name(lastDiscardTile)}") : pass;
+        bool take = Plugin.Instance.Brain.Current.ShouldPon(Brain.BuildPon(snap, board, tile));
+        MjLog.Info($"call: pon {Tiles.Name(tile)} ({how}{handNote}) -> {(take ? "take" : "pass")} [{Plugin.Instance.Brain.Current.Name}].");
+        return take ? new CallDecision(pon, $"pon {Tiles.Name(tile)}") : pass;
+    }
+
+    private long lastWarnTick;
+
+    /// <summary>Log a skipped-call reason, at most once every few seconds, so a stuck popup does not flood the log.</summary>
+    private void WarnOnce(string message)
+    {
+        long now = Environment.TickCount64;
+        if (now - lastWarnTick < 4000)
+            return;
+        lastWarnTick = now;
+        MjLog.Warn(message);
     }
 
     /// <summary>

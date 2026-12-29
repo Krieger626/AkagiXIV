@@ -21,7 +21,7 @@ public sealed class MainWindow : Window, IDisposable
     public MainWindow(Plugin plugin) : base("AkagiXIV###AkagiXivMain")
     {
         this.plugin = plugin;
-        Size = new Vector2(380, 560);
+        Size = new Vector2(380, 720);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {

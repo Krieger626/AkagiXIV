@@ -26,6 +26,9 @@ internal sealed class LiveBoard
     private readonly HandAnalyzer analyzer = new();
     private string decisionKey = string.Empty;
     private TurnDecision cachedDecision;
+    private bool loggedStale;
+    private string winKey = string.Empty;
+    private WinningTilesReport? cachedWinning;
     private string callKey = string.Empty;
     private IReadOnlyList<MoveOption> cachedCall = Array.Empty<MoveOption>();
     private readonly int[] prevRiverLens = new int[4];
@@ -55,8 +58,17 @@ internal sealed class LiveBoard
     /// <summary>The tile most recently discarded by an opponent (what a call popup is offering), or -1.</summary>
     public int LastDiscard => lastDiscardTile;
 
+    /// <summary>Why no call recommendation is shown while a call popup is up (null otherwise); shown in the UI.</summary>
+    public string? CallProblem { get; private set; }
+
     /// <summary>The ranked moves to show: discards on our turn, call options when a popup is up. Empty otherwise.</summary>
     public IReadOnlyList<MoveOption> Options { get; private set; } = Array.Empty<MoveOption>();
+
+    /// <summary>
+    /// Winning tiles of the hand: on a 14-tile turn, of the hand after the recommended discard; on a 13-tile hand,
+    /// as is. Null when there is no readable hand. <see cref="WinningTilesReport.Shanten"/> &gt; 0 means not tenpai yet.
+    /// </summary>
+    public WinningTilesReport? Winning { get; private set; }
 
     /// <summary>The engine's full turn decision (discard, riichi, reason) when it is our turn; default otherwise.</summary>
     public TurnDecision Decision { get; private set; }
@@ -71,12 +83,36 @@ internal sealed class LiveBoard
         Present = AddonPresent();
         State = Present ? EmjBoardReader.ReadStateCode() : -1;
         Phase = MapPhase(Present, State);
+        if (!Present)
+            EmjBoardReader.ForgetHand();
+        CallProblem = null;
+
+        // State 15 lingers after a popup closes and the button labels stay in memory, so confirm the buttons are visible.
+        if (Phase == BoardPhase.CallOffered)
+        {
+            bool up = EmjBoardReader.IsCallPopupVisible(out string why);
+            if (!up)
+            {
+                Phase = BoardPhase.Watching;
+                if (!loggedStale)
+                {
+                    loggedStale = true;
+                    MjLog.Info($"call popup not visible (state 15 lingering): {why}");
+                }
+            }
+            else
+            {
+                loggedStale = false;
+            }
+        }
+
 
         HandComplete = false;
         BestDiscard = -1;
         RonOffered = false;
         Decision = default;
         Options = Array.Empty<MoveOption>();
+        Winning = null;
         Table = Present ? EmjBoardReader.TryReadBoard() : null;
         TrackDiscards(Table);
 
@@ -122,6 +158,9 @@ internal sealed class LiveBoard
         if (Phase == BoardPhase.CallOffered && HandRead)
             Options = SuggestCall();
 
+        if (HandRead && !HandComplete)
+            Winning = ComputeWinning();
+
         if (Phase == BoardPhase.CallOffered)
         {
             string? label = EmjBoardReader.ReadActionLabel(CallLabelIndex);
@@ -144,6 +183,32 @@ internal sealed class LiveBoard
         cachedDecision = Plugin.Instance.Brain.Current.DecideTurn(Brain.BuildTurn(Snapshot, table, riichiOption >= 0));
         decisionKey = key;
         return cachedDecision;
+    }
+
+    private WinningTilesReport? ComputeWinning()
+    {
+        int melds = Snapshot.MeldCount;
+        int discard = -1;
+        if (Snapshot.TilesRead == 14 - 3 * melds)
+        {
+            // 14 tiles: assume the recommended discard (the riichi discard when riichi is advised).
+            discard = Decision.Discard >= 0 ? Decision.Discard : BestDiscard;
+            if (discard < 0)
+                return null;
+        }
+        else if (Snapshot.TilesRead != 13 - 3 * melds)
+        {
+            return null;
+        }
+
+        string key = $"{Snapshot.Notation}|{melds}|{discard}|{string.Join(',', Table?.Rivers.Select(r => r.Count) ?? [])}|{Table?.DoraIndicators.Count}";
+        if (key == winKey)
+            return cachedWinning;
+
+        int[]? seen = Table?.BuildSeen(Snapshot.Counts, Snapshot.Melds);
+        cachedWinning = WinningTiles.Compute(Snapshot.Counts, discard, Snapshot.Melds, seen, Brain.BuildEvalContext(Snapshot, Table));
+        winKey = key;
+        return cachedWinning;
     }
 
     /// <summary>Fallback ranking (heuristic engine): the top discards, confidence = share of the options' acceptance.</summary>
@@ -173,16 +238,39 @@ internal sealed class LiveBoard
 
     private IReadOnlyList<MoveOption> SuggestCall()
     {
-        if (lastDiscardTile < 0 || Snapshot.TilesRead != 13 - 3 * Snapshot.MeldCount)
-            return Array.Empty<MoveOption>();
-
         IReadOnlyList<ActionOption> offered = EmjBoardReader.ReadActionOptions();
-        string key = $"{Plugin.Cfg.Engine}|{Snapshot.Notation}|{lastDiscardTile}|{string.Join(',', offered.Select(o => o.Label))}";
+
+        // The live read can be garbled for a frame or two while the popup animates; our hand is unchanged
+        // by an opponent's discard, so fall back to the last cleanly read waiting hand.
+        HandSnapshot hand = Snapshot;
+        string handNote = string.Empty;
+        if (hand.TilesRead != 13 - 3 * hand.MeldCount)
+        {
+            if (!EmjBoardReader.TryGetLastGoodWaitingHand(out hand))
+            {
+                CallProblem = $"couldn't read your hand ({Snapshot.TilesRead} tiles seen)";
+                return Array.Empty<MoveOption>();
+            }
+
+            handNote = "remembered hand";
+        }
+
+        bool pon = offered.Any(o => o.Label.Contains("Pon", StringComparison.OrdinalIgnoreCase));
+        int tile = CallTileResolver.Resolve(lastDiscardTile, hand, Table, pon, out string how);
+        if (tile < 0)
+        {
+            CallProblem = how;
+            return Array.Empty<MoveOption>();
+        }
+
+        string key = $"{Plugin.Cfg.Engine}|{hand.Notation}|{tile}|{string.Join(',', offered.Select(o => o.Label))}";
         if (key == callKey)
             return cachedCall;
 
-        cachedCall = Plugin.Instance.Brain.Current.SuggestCall(Brain.BuildCall(Snapshot, Table, lastDiscardTile, offered));
+        cachedCall = Plugin.Instance.Brain.Current.SuggestCall(Brain.BuildCall(hand, Table, tile, offered));
         callKey = key;
+        MjLog.Info($"call suggestion: tile {Tiles.Name(tile)} ({how}{(handNote.Length > 0 ? ", " + handNote : string.Empty)}); " +
+                   string.Join(", ", cachedCall.Select(o => $"{o.Kind} {o.Probability:P0}")));
         return cachedCall;
     }
 

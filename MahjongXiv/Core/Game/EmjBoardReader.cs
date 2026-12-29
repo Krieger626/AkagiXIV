@@ -221,8 +221,25 @@ internal static unsafe class EmjBoardReader
         }
 
         snapshot = new HandSnapshot(counts, akaByType, read, ToNotation(counts), slots, icons, ReadMelds(addon), visible);
+        if (read > 0 && read == 13 - 3 * snapshot.MeldCount)
+            lastGood13 = snapshot;
         return read > 0;
     }
+
+    private static HandSnapshot lastGood13;
+
+    /// <summary>
+    /// The most recent cleanly read waiting hand (13 tiles counting melds as three). During a call popup our hand
+    /// is exactly that, so it stands in when the live read is momentarily garbled.
+    /// </summary>
+    public static bool TryGetLastGoodWaitingHand(out HandSnapshot snapshot)
+    {
+        snapshot = lastGood13;
+        return lastGood13.Counts is not null;
+    }
+
+    /// <summary>Forget the remembered hand (the table closed), so a stale one is never reused in the next match.</summary>
+    public static void ForgetHand() => lastGood13 = default;
 
     /// <summary>
     /// Screen-space bounding box of a hand slot's tile node (0-12 = closed hand left to right, 13 = the
@@ -364,6 +381,35 @@ internal static unsafe class EmjBoardReader
         var texts = new List<string>();
         CollectTexts(addon->GetNodeById(panelId), texts, depth: 0);
         return texts;
+    }
+
+    /// <summary>
+    /// Whether a call popup's buttons are actually on screen right now. The state code stays at 15 and the
+    /// button labels stay in the addon's values after a popup is dismissed, so neither proves a popup is up;
+    /// a visible text node showing one of the button labels does. <paramref name="detail"/> explains a negative
+    /// (for the log), e.g. which visible texts were seen instead.
+    /// </summary>
+    public static bool IsCallPopupVisible(out string detail)
+    {
+        detail = string.Empty;
+        IReadOnlyList<ActionOption> labels = ReadActionOptions();
+        if (labels.Count == 0)
+        {
+            detail = "no button labels";
+            return false;
+        }
+
+        if (!TryGetAddon(out AtkUnitBase* addon))
+            return false;
+
+        var texts = new List<string>();
+        CollectTexts(addon->RootNode, texts, depth: 0);
+        foreach (ActionOption option in labels)
+            if (texts.Any(t => string.Equals(t, option.Label, StringComparison.OrdinalIgnoreCase)))
+                return true;
+
+        detail = $"labels [{string.Join(", ", labels.Select(l => l.Label))}] not among visible texts [{string.Join(" | ", texts.Take(12))}]";
+        return false;
     }
 
     /// <summary>Walk a node subtree, appending every visible non-empty text node's content.</summary>
