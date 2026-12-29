@@ -1,4 +1,6 @@
-# MahjongXIV
+# AkagiXIV
+
+Fork of [MahjongXIV](https://github.com/kuchris/MahjongXIV) (kuchris) that adds the [Akagi](https://github.com/shinkuan/Akagi) neural-net bot, blended with Doman yaku/han scoring. See [AkagiXIV: Akagi neural net + Doman yaku](#akagixiv-akagi-neural-net--doman-yaku-this-fork) below.
 
 A [Dalamud](https://github.com/goatcorp/Dalamud) plugin for FFXIV's Doman Mahjong. It reads the
 table, works out the best discard and call, and can either point at the move for you or play the
@@ -19,21 +21,24 @@ han table with **no fu**. The engine is written for that ruleset.
 2. Under **Custom Plugin Repositories**, add this URL, tick **Enabled** and save:
 
    ```
-   https://raw.githubusercontent.com/kuchris/DalamudPlugins/main/repo.json
+   https://raw.githubusercontent.com/Krieger626/AkagiXIV/main/repo.json
    ```
 
-3. Open `/xlplugins`, search for **MahjongXIV** and install it.
+3. Open `/xlplugins`, search for **AkagiXIV** and install it.
+4. Open it with `/axiv` (or `/akagixiv`).
+
+If you have the original MahjongXIV installed, uninstall it first or leave it, since AkagiXIV uses its own name and commands.
 
 ## Usage
 
-Open the window with `/mj` (or `/mahjongxiv`), pick **Suggest** or **Auto-play**, and press
+Open the window with `/axiv` (or `/mahjongxiv`), pick **Suggest** or **Auto-play**, and press
 **Start**. Then join a Doman Mahjong table and the plugin takes over from there.
 
 | Command | Effect |
 |---|---|
-| `/mj` | Toggle the main window |
-| `/mj suggest [on\|off]` | Start or stop Suggest mode (toggles with no argument) |
-| `/mj auto [on\|off]` | Start or stop Auto-play (toggles with no argument) |
+| `/axiv` | Toggle the main window |
+| `/axiv suggest [on\|off]` | Start or stop Suggest mode (toggles with no argument) |
+| `/axiv auto [on\|off]` | Start or stop Auto-play (toggles with no argument) |
 
 Diagnostic subcommands (`dump`, `tree`, `board`, `state`, `melds`, `values`, `options`, `capture`,
 `probe`, `diag`, `events`, `buttons`, `click-discard`, `discard`, `advance`) write to the Dalamud

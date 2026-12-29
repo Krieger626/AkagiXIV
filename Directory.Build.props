@@ -8,11 +8,11 @@
 
   <PropertyGroup Label="Identity">
     <Version>0.2.0.0</Version>
-    <Authors>kuchris</Authors>
-    <Copyright>Copyright (c) 2026 kuchris. Based on FFXIV-AutoMahjongSolver, Copyright (c) 2026 Xeldar Alz.</Copyright>
-    <PackageProjectUrl>https://github.com/kuchris/MahjongXIV</PackageProjectUrl>
+    <Authors>Krieger626</Authors>
+    <Copyright>Copyright (c) 2026 Krieger626. Based on MahjongXIV, Copyright (c) 2026 kuchris, and FFXIV-AutoMahjongSolver, Copyright (c) 2026 Xeldar Alz.</Copyright>
+    <PackageProjectUrl>https://github.com/Krieger626/AkagiXIV</PackageProjectUrl>
     <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/kuchris/MahjongXIV</RepositoryUrl>
+    <RepositoryUrl>https://github.com/Krieger626/AkagiXIV</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
