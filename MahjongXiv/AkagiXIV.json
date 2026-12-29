@@ -1,0 +1,13 @@
+{
+    "Author": "AkagiXIV",
+    "Name": "AkagiXIV",
+    "Punchline": "Doman Mahjong with the Akagi AI and Doman yaku scoring.",
+    "Description": "Reads Doman Mahjong and suggests (or plays) the best move, using the Akagi neural net blended with Doman yaku/han values. Fork of MahjongXIV by kuchris, using the Akagi bot by shinkuan (Apache-2.0).",
+    "ApplicableVersion": "any",
+    "Tags": [
+        "mahjong",
+        "doman mahjong",
+        "gold saucer",
+        "solver"
+    ]
+}

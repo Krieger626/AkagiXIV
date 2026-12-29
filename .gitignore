@@ -1,0 +1,11 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+.vscode/
+TestResults/
+artifacts/
+
+# Rust build output
+akagi_bot/target/
