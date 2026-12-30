@@ -158,6 +158,15 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.Separator();
 
 
+        bool advance = cfg.AdvanceResultsOnRanked;
+        if (ImGui.Checkbox("Allow auto Next on ranked battles", ref advance))
+        {
+            cfg.AdvanceResultsOnRanked = advance;
+            cfg.Save();
+        }
+        ImGui.TextColored(Styling.TextMuted, "Off: you click Next yourself at ranked tables. On: the bot clicks it (has frozen the client before).");
+        ImGui.Separator();
+
         bool highlight = cfg.HighlightSuggestedTile;
         if (ImGui.Checkbox("Highlight the suggested tile", ref highlight))
         {

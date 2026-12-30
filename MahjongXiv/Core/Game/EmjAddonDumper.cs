@@ -61,6 +61,46 @@ internal static unsafe class EmjAddonDumper
             DumpNode(addon->UldManager.NodeList[i], "  ", 0);
     }
 
+    /// <summary>Log every visible non-empty text node in the addon with its node-id path (used on result screens to find the Next button's label).</summary>
+    public static void DumpVisibleTexts()
+    {
+        if (!EmjBoardReader.TryGetAddon(out AtkUnitBase* addon))
+            return;
+        int count = 0;
+        TextWalk(addon->RootNode, string.Empty, 0, ref count);
+        MjLog.Info($"texts: {count} visible text node(s).");
+    }
+
+    private static void TextWalk(AtkResNode* node, string path, int depth, ref int count)
+    {
+        if (node == null || depth > MjConstants.NodeWalkMaxDepth || !node->IsVisible() || count >= 80)
+            return;
+
+        string here = path.Length == 0 ? node->NodeId.ToString() : $"{path}>{node->NodeId}";
+        if (node->Type == NodeType.Text)
+        {
+            string text = ((AtkTextNode*)node)->NodeText.ToString();
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                count++;
+                MjLog.Info($"texts: '{text.Trim()}' @ {here}");
+            }
+            return;
+        }
+
+        AtkComponentBase* textComponent = (int)node->Type >= 1000 ? ((AtkComponentNode*)node)->Component : null;
+        if (textComponent != null)
+        {
+            AtkUldManager* uld = &textComponent->UldManager;
+            for (int i = 0; i < uld->NodeListCount; i++)
+                TextWalk(uld->NodeList[i], here, depth + 1, ref count);
+            return;
+        }
+
+        for (AtkResNode* child = node->ChildNode; child != null; child = child->PrevSiblingNode)
+            TextWalk(child, here, depth + 1, ref count);
+    }
+
     /// <summary>Current tile-appearance settings, so a tree capture can be correlated with the textures it shows.</summary>
     private static string TileSettings()
     {

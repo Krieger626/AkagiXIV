@@ -27,13 +27,12 @@ internal sealed class LiveBoard
     private string decisionKey = string.Empty;
     private TurnDecision cachedDecision;
     private bool loggedStale;
+    private string lastHandDetail = string.Empty;
     private string winKey = string.Empty;
     private WinningTilesReport? cachedWinning;
     private string callKey = string.Empty;
     private IReadOnlyList<MoveOption> cachedCall = Array.Empty<MoveOption>();
-    private readonly int[] prevRiverLens = new int[4];
-    private bool riversSeeded;
-    private int lastDiscardTile = -1;
+    private readonly DiscardTracker tracker = new();
     private long lastTick;
     private long unreadableSince;
 
@@ -56,7 +55,7 @@ internal sealed class LiveBoard
     public BoardSnapshot? Table { get; private set; }
 
     /// <summary>The tile most recently discarded by an opponent (what a call popup is offering), or -1.</summary>
-    public int LastDiscard => lastDiscardTile;
+    public int LastDiscard => tracker.LastDiscard;
 
     /// <summary>Why no call recommendation is shown while a call popup is up (null otherwise); shown in the UI.</summary>
     public string? CallProblem { get; private set; }
@@ -83,6 +82,8 @@ internal sealed class LiveBoard
         Present = AddonPresent();
         State = Present ? EmjBoardReader.ReadStateCode() : -1;
         Phase = MapPhase(Present, State);
+        if (Present)
+            ResultScreenProbe.Tick(State);
         if (!Present)
             EmjBoardReader.ForgetHand();
         CallProblem = null;
@@ -114,7 +115,10 @@ internal sealed class LiveBoard
         Options = Array.Empty<MoveOption>();
         Winning = null;
         Table = Present ? EmjBoardReader.TryReadBoard() : null;
-        TrackDiscards(Table);
+        if (!Present)
+            tracker.Reset();
+        else
+            tracker.Update(Table);
 
         HandSnapshot snap = default;
         bool read = Present && EmjBoardReader.TryReadHand(out snap);
@@ -219,23 +223,6 @@ internal sealed class LiveBoard
         return top.Select(d => new MoveOption(MoveKind.Discard, d.Tile, d.UkeireCount / total)).ToList();
     }
 
-    /// <summary>Watch opponents' rivers grow to learn the tile a call popup is offering (the popup does not say).</summary>
-    private void TrackDiscards(BoardSnapshot? table)
-    {
-        if (table is null)
-            return;
-
-        for (int i = 0; i < prevRiverLens.Length && i < table.Rivers.Count; i++)
-        {
-            IReadOnlyList<int> river = table.Rivers[i];
-            if (riversSeeded && i != MjConstants.SelfIndex && river.Count > prevRiverLens[i])
-                lastDiscardTile = river[river.Count - 1];
-            prevRiverLens[i] = river.Count;
-        }
-
-        riversSeeded = true;
-    }
-
     private IReadOnlyList<MoveOption> SuggestCall()
     {
         IReadOnlyList<ActionOption> offered = EmjBoardReader.ReadActionOptions();
@@ -246,6 +233,14 @@ internal sealed class LiveBoard
         string handNote = string.Empty;
         if (hand.TilesRead != 13 - 3 * hand.MeldCount)
         {
+            string detail = $"live hand '{Snapshot.Notation}' read={Snapshot.TilesRead} melds={Snapshot.MeldCount} visible={Snapshot.VisibleNodes} " +
+                            $"slot13={(Snapshot.SlotTiles is { Length: > 13 } ? Snapshot.SlotTiles[13] : -2)}; remembered age {EmjBoardReader.LastGoodHandAgeSeconds:0.0}s";
+            if (detail != lastHandDetail)
+            {
+                lastHandDetail = detail;
+                MjLog.Info($"call popup hand check: {detail}");
+            }
+
             if (!EmjBoardReader.TryGetLastGoodWaitingHand(out hand))
             {
                 CallProblem = $"couldn't read your hand ({Snapshot.TilesRead} tiles seen)";
@@ -256,7 +251,7 @@ internal sealed class LiveBoard
         }
 
         bool pon = offered.Any(o => o.Label.Contains("Pon", StringComparison.OrdinalIgnoreCase));
-        int tile = CallTileResolver.Resolve(lastDiscardTile, hand, Table, pon, out string how);
+        int tile = CallTileResolver.Resolve(tracker.LastDiscard, hand, Table, pon, tracker.NewestBySeat, out string how);
         if (tile < 0)
         {
             CallProblem = how;

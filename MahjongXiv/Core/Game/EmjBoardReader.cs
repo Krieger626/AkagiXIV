@@ -222,11 +222,21 @@ internal static unsafe class EmjBoardReader
 
         snapshot = new HandSnapshot(counts, akaByType, read, ToNotation(counts), slots, icons, ReadMelds(addon), visible);
         if (read > 0 && read == 13 - 3 * snapshot.MeldCount)
+        {
             lastGood13 = snapshot;
+            lastGood13At = Environment.TickCount64;
+        }
         return read > 0;
     }
 
     private static HandSnapshot lastGood13;
+    private static long lastGood13At;
+
+    /// <summary>Seconds since a clean waiting-hand read, or -1 if there is none.</summary>
+    public static double LastGoodHandAgeSeconds => lastGood13.Counts is null ? -1 : (Environment.TickCount64 - lastGood13At) / 1000.0;
+
+    /// <summary>A remembered hand older than this is not trusted: the hand changes every turn.</summary>
+    private const double RememberedHandMaxAgeSeconds = 20;
 
     /// <summary>
     /// The most recent cleanly read waiting hand (13 tiles counting melds as three). During a call popup our hand
@@ -235,7 +245,7 @@ internal static unsafe class EmjBoardReader
     public static bool TryGetLastGoodWaitingHand(out HandSnapshot snapshot)
     {
         snapshot = lastGood13;
-        return lastGood13.Counts is not null;
+        return lastGood13.Counts is not null && LastGoodHandAgeSeconds <= RememberedHandMaxAgeSeconds;
     }
 
     /// <summary>Forget the remembered hand (the table closed), so a stale one is never reused in the next match.</summary>
@@ -413,7 +423,7 @@ internal static unsafe class EmjBoardReader
     }
 
     /// <summary>Walk a node subtree, appending every visible non-empty text node's content.</summary>
-    private static void CollectTexts(AtkResNode* node, List<string> texts, int depth)
+    internal static void CollectTexts(AtkResNode* node, List<string> texts, int depth)
     {
         if (node == null || depth > MjConstants.NodeWalkMaxDepth || !node->IsVisible())
             return;

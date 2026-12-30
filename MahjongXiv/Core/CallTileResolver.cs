@@ -14,7 +14,7 @@ internal static class CallTileResolver
     /// last discard of some opponent that we hold a pair of; if exactly one such tile exists, that is it.
     /// Returns -1 when it cannot be determined safely.
     /// </summary>
-    public static int Resolve(int tracked, in HandSnapshot snap, BoardSnapshot? board, bool ponOffered, out string how)
+    public static int Resolve(int tracked, in HandSnapshot snap, BoardSnapshot? board, bool ponOffered, int[]? newestBySeat, out string how)
     {
         if (tracked >= 0 && (!ponOffered || snap.Counts[tracked] >= 2))
         {
@@ -29,7 +29,9 @@ internal static class CallTileResolver
             {
                 if (i == MjConstants.SelfIndex || board.Rivers[i].Count == 0)
                     continue;
-                int last = board.Rivers[i][^1];
+                int last = newestBySeat is { Length: > 0 } && i < newestBySeat.Length && newestBySeat[i] >= 0
+                    ? newestBySeat[i]
+                    : board.Rivers[i][^1];
                 if (snap.Counts[last] >= 2)
                     candidates.Add(last);
             }

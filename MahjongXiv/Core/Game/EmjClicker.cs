@@ -18,6 +18,50 @@ internal static unsafe class EmjClicker
     /// </summary>
     public static bool Enabled { get; set; } = true;
 
+    /// <summary>The result screens' "Next" button (found with the result-screen probe: id 97, a ButtonClick button labelled Next).</summary>
+    private const uint NextButtonNodeId = 97;
+
+    /// <summary>
+    /// Click the result screen's Next button like a mouse. Only when the button is on screen and really is labelled
+    /// "Next", so a changed layout can never click something else. False if it is not there yet.
+    /// </summary>
+    public static bool TryClickNext()
+    {
+        if (!EmjBoardReader.TryGetAddon(out AtkUnitBase* addon))
+            return false;
+
+        AtkResNode* button = addon->GetNodeById(NextButtonNodeId);
+        if (button == null || !button->IsVisible())
+            return false;
+
+        var texts = new List<string>();
+        AtkComponentBase* component = (int)button->Type >= 1000 ? ((AtkComponentNode*)button)->Component : null;
+        if (component != null)
+        {
+            AtkUldManager* uld = &component->UldManager;
+            for (int i = 0; i < uld->NodeListCount; i++)
+                EmjBoardReader.CollectTexts(uld->NodeList[i], texts, 0);
+        }
+
+        if (!texts.Any(t => string.Equals(t, "Next", StringComparison.OrdinalIgnoreCase)))
+        {
+            MjLog.Warn($"next: node {NextButtonNodeId} is not labelled Next (texts: {string.Join(" | ", texts)}); not clicking.");
+            return false;
+        }
+
+        AtkEvent* evt = PickClickEvent(addon, button);
+        if (evt == null)
+        {
+            MjLog.Warn($"next: node {NextButtonNodeId} has no click event.");
+            return false;
+        }
+
+        var data = new AtkEventData();
+        addon->ReceiveEvent(evt->State.EventType, (int)evt->Param, evt, &data);
+        MjLog.Info($"next: clicked Next via {evt->State.EventType} (param {evt->Param}).");
+        return true;
+    }
+
     private static bool resultButtonsLogged;
 
     /// <summary>Dump the result screen's controls once per session, to find the hand-change button.</summary>
@@ -136,7 +180,22 @@ internal static unsafe class EmjClicker
             parts.Add($"{evt->State.EventType}/param {evt->Param}/{owner}");
         }
 
-        return $"id {node->NodeId} [{(parts.Count == 0 ? "no events" : string.Join(", ", parts))}]";
+        // The label that makes a button recognisable: visible text under it (inside a component, or in its child nodes).
+        var texts = new List<string>();
+        AtkComponentBase* labelComponent = (int)node->Type >= 1000 ? ((AtkComponentNode*)node)->Component : null;
+        if (labelComponent != null)
+        {
+            AtkUldManager* uld = &labelComponent->UldManager;
+            for (int i = 0; i < uld->NodeListCount; i++)
+                EmjBoardReader.CollectTexts(uld->NodeList[i], texts, 0);
+        }
+        else
+        {
+            EmjBoardReader.CollectTexts(node, texts, 0);
+        }
+
+        string label = texts.Count > 0 ? $" text='{string.Join(" | ", texts.Take(4))}'" : string.Empty;
+        return $"id {node->NodeId} type {(int)node->Type} @({node->ScreenX:0},{node->ScreenY:0}){label} [{(parts.Count == 0 ? "no events" : string.Join(", ", parts))}]";
     }
 
     /// <summary>

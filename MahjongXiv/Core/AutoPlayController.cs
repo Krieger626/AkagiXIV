@@ -51,9 +51,7 @@ internal sealed class AutoPlayController : IDisposable
     private long stateSince;
     private bool stuckWarned;
 
-    private readonly int[] prevRiverLens = new int[4];
-    private bool riversSeeded;
-    private int lastDiscardTile = -1;
+    private readonly DiscardTracker tracker = new();
 
     /// <summary>The cockpit is engaged (showing live reads), in either mode.</summary>
     public bool Running => running;
@@ -77,7 +75,7 @@ internal sealed class AutoPlayController : IDisposable
             BlockedReason = null;
             Stats.Reset();
             MjLog.Info(Mode == PlayMode.Auto
-                ? "Auto-play ON (casual tables only; ranked tables are refused): discards, riichi, tsumo, ron, auto-pass, auto-advance, defense."
+                ? "Auto-play ON: discards, riichi, tsumo, ron, calls, auto-advance, defense."
                 : "Suggestions ON: showing the best move each turn. No inputs are sent for you.");
         }
         else
@@ -131,6 +129,7 @@ internal sealed class AutoPlayController : IDisposable
         nextTickAllowed = now + TickIntervalMs;
 
         int state = EmjBoardReader.ReadStateCode();
+        ResultScreenProbe.Tick(state);
 
         if (state < 0)
         {
@@ -138,8 +137,7 @@ internal sealed class AutoPlayController : IDisposable
             {
                 addonAbsent = true;
                 prevState = int.MinValue;
-                riversSeeded = false;
-                lastDiscardTile = -1;
+                tracker.Reset();
             }
 
             return;
@@ -171,16 +169,6 @@ internal sealed class AutoPlayController : IDisposable
         // Back-to-back call offers can stay in state 15 throughout; a fresh opponent discard means a
         // fresh popup, so it gets its own delay and retry budget instead of inheriting the last one's.
         bool newOffer = state == 15 && prevState == 15 && newDiscard;
-
-        // Diagnostics: record a result screen's clickable controls (once per session, or every time
-        // while probing), to find the hand-change button to click instead of the raw callbacks.
-        if (state != prevState && state is 29 or 32)
-        {
-            if (Plugin.Instance.AgentProbe.Probing)
-                EmjClicker.DumpButtons();
-            else
-                EmjClicker.DumpButtonsOnce();
-        }
 
         if ((state != prevState && !sameTurn) || newOffer)
         {
@@ -224,13 +212,16 @@ internal sealed class AutoPlayController : IDisposable
                 // empty standings, wedging or crashing the client (seen five times, each ~30s after a
                 // bot advance, on both the Emj and EmjL addons). There the bot leaves result screens
                 // to the game's own timer.
-                if (EmjTableGuard.Current == TableKind.Ranked || EmjBoardReader.CurrentAddonName == "EmjL")
+                bool ranked = EmjTableGuard.Current == TableKind.Ranked || EmjBoardReader.CurrentAddonName == "EmjL";
+                if (ranked && !Plugin.Cfg.AdvanceResultsOnRanked)
                 {
-                    acted = true;
+                    acted = true; // the player clicks Next themselves at ranked tables
                     break;
                 }
 
-                if (EmjActuator.Advance())
+                // Click the real Next button when it is on screen. At casual tables fall back to the raw
+                // callback if the button cannot be found; at ranked tables never use the raw callback.
+                if (EmjClicker.TryClickNext() || (!ranked && EmjActuator.Advance()))
                 {
                     acted = true;
                     Stats.Record(AutoActionKind.Advance, "Advanced the table");
@@ -252,33 +243,8 @@ internal sealed class AutoPlayController : IDisposable
         SetRunning(false);
     }
 
-    /// <summary>
-    /// Watch the opponents' rivers grow to learn the most recent discard — the call popup itself
-    /// does not say which tile is being offered. The first read after the addon appears only seeds
-    /// the lengths (mid-hand engages would otherwise mistake the whole river for one discard).
-    /// </summary>
-    /// <returns>Whether an opponent's river grew since the last read.</returns>
-    private bool TrackDiscards()
-    {
-        BoardSnapshot? board = EmjBoardReader.TryReadBoard();
-        if (board is null)
-            return false;
-
-        bool grew = false;
-        for (int i = 0; i < prevRiverLens.Length && i < board.Rivers.Count; i++)
-        {
-            IReadOnlyList<int> river = board.Rivers[i];
-            if (riversSeeded && i != MjConstants.SelfIndex && river.Count > prevRiverLens[i])
-            {
-                lastDiscardTile = river[river.Count - 1];
-                grew = true;
-            }
-            prevRiverLens[i] = river.Count;
-        }
-
-        riversSeeded = true;
-        return grew;
-    }
+    /// <summary>Learn the newest opponent discard (the popup does not say which tile it offers). True if a river grew.</summary>
+    private bool TrackDiscards() => tracker.Update(EmjBoardReader.TryReadBoard());
 
     private void DoTurn(bool afterCall)
     {
@@ -444,20 +410,25 @@ internal sealed class AutoPlayController : IDisposable
         string handNote = string.Empty;
         if (!EmjBoardReader.TryReadHand(out HandSnapshot snap) || snap.TilesRead != 13 - 3 * snap.MeldCount)
         {
+            HandSnapshot live = snap;
             if (!EmjBoardReader.TryGetLastGoodWaitingHand(out snap))
             {
-                WarnOnce("call: Pon offered but the hand could not be read; passing.");
+                WarnOnce($"call: Pon offered but the hand could not be read; passing. live hand '{live.Notation}' read={live.TilesRead} melds={live.MeldCount} visible={live.VisibleNodes}");
                 return pass;
             }
+
+            MjLog.Info($"call: live hand '{live.Notation}' read={live.TilesRead} melds={live.MeldCount}; using remembered hand '{snap.Notation}' ({EmjBoardReader.LastGoodHandAgeSeconds:0.0}s old)");
 
             handNote = " (remembered hand)";
         }
 
         BoardSnapshot? board = EmjBoardReader.TryReadBoard();
-        int tile = CallTileResolver.Resolve(lastDiscardTile, snap, board, ponOffered: true, out string how);
+        int tile = CallTileResolver.Resolve(tracker.LastDiscard, snap, board, ponOffered: true, tracker.NewestBySeat, out string how);
         if (tile < 0)
         {
-            WarnOnce($"call: Pon offered but {how}; passing.");
+            WarnOnce($"call: Pon offered but {how}; passing. hand={snap.Notation} tracked={(tracker.LastDiscard >= 0 ? Tiles.Name(tracker.LastDiscard) : "none")} " +
+                     $"newest=[{string.Join(",", tracker.NewestBySeat.Select(t => t >= 0 ? Tiles.Name(t) : "-"))}] " +
+                     $"riverEnds=[{string.Join(",", (board?.Rivers ?? []).Select(r => r.Count > 0 ? Tiles.Name(r[^1]) : "-"))}]");
             return pass;
         }
 

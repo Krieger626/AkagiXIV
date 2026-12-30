@@ -70,6 +70,12 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public bool AllowRankedAutoPlay { get; set; }
 
+    /// <summary>
+    /// Click "Next" on result screens at ranked tables. Off by default: MahjongXIV's author saw the client freeze or crash
+    /// when a bot closed a ranked result screen early (the game's own 30s timer then fires a second close).
+    /// </summary>
+    public bool AdvanceResultsOnRanked { get; set; }
+
     // Auto-play humanized timing (ms). Ranges feed AutoPlayController.DelayFor so the bot never reacts instantly.
     public int TurnDelayMinMs { get; set; } = 700;
     public int TurnDelayMaxMs { get; set; } = 1800;
