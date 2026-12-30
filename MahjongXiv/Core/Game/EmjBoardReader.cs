@@ -573,7 +573,7 @@ internal static unsafe class EmjBoardReader
         return handle->ResourceHandle.FileName.ToString();
     }
 
-    private static string ToNotation(int[] counts)
+    internal static string ToNotation(int[] counts)
     {
         var sb = new System.Text.StringBuilder();
         AppendSuit(sb, counts, 0, 'm');

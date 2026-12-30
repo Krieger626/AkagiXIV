@@ -167,6 +167,15 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.TextColored(Styling.TextMuted, "Off: you click Next yourself at ranked tables. On: the bot clicks it (has frozen the client before).");
         ImGui.Separator();
 
+        bool autoChi = cfg.AutoChi;
+        if (ImGui.Checkbox("Auto-play Chi", ref autoChi))
+        {
+            cfg.AutoChi = autoChi;
+            cfg.Save();
+        }
+        ImGui.TextColored(Styling.TextMuted, "On: takes a Chi when the AI's top pick is Chi. One shape: automatic. Several shapes: it clicks Chi, then pauses so you pick. Off: Chi is always passed.");
+        ImGui.Separator();
+
         bool highlight = cfg.HighlightSuggestedTile;
         if (ImGui.Checkbox("Highlight the suggested tile", ref highlight))
         {

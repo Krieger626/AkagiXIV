@@ -181,8 +181,26 @@ internal static class SuggestCards
         dl.AddText(new Vector2(pillMin.X + 7f * scale, midY - ts.Y * 0.5f), ImGui.GetColorU32(Styling.TextSecondary), label);
         x = pillMax.X + 8f * scale;
 
+        // Chi: the three tiles of the run as pictures, the tile being called highlighted
+        if (option.Kind == MoveKind.Chi && option.RunStart >= 0)
+        {
+            float ch = 38f * scale;
+            float cw = ch * 0.74f;
+            for (int k = 0; k < 3; k++)
+            {
+                int t = option.RunStart + k;
+                Vector2 cmin = new(x, midY - ch * 0.5f);
+                if (!DrawTileAt(t, cmin, ch))
+                    dl.AddText(new Vector2(x, midY - ImGui.GetTextLineHeight() * 0.5f), ImGui.GetColorU32(Styling.TextStrong), Tiles.Name(t));
+                if (t == option.Tile)
+                    dl.AddRect(cmin - new Vector2(1f, 1f), cmin + new Vector2(cw + 1f, ch + 1f), ImGui.GetColorU32(Styling.AccentAmber), 3f, ImDrawFlags.None, 2f * scale);
+                x += cw + 2f * scale;
+            }
+
+            x += 6f * scale;
+        }
         // Tile (icon), or the chi shape as text
-        if (option.Tile >= 0 && option.Kind is MoveKind.Discard or MoveKind.Riichi or MoveKind.Pon or MoveKind.Kan or MoveKind.Chi)
+        else if (option.Tile >= 0 && option.Kind is MoveKind.Discard or MoveKind.Riichi or MoveKind.Pon or MoveKind.Kan or MoveKind.Chi)
         {
             float th = 46f * scale;
             Vector2 tmin = new(x, midY - th * 0.5f);
@@ -220,7 +238,7 @@ internal static class SuggestCards
         MoveKind.Discard => "Discard",
         MoveKind.Riichi => "Riichi",
         MoveKind.Pon => "Pon",
-        MoveKind.Chi => string.IsNullOrEmpty(o.Detail) ? "Chi" : $"Chi {o.Detail}",
+        MoveKind.Chi => "Chi",
         MoveKind.Kan => "Kan",
         MoveKind.Pass => "Pass",
         MoveKind.Ron => "Ron",

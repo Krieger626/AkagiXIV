@@ -1,3 +1,4 @@
+using MahjongXiv.Engine.Akagi;
 using MahjongXiv.Core.Game;
 using MahjongXiv.Engine;
 using Dalamud.Plugin.Services;
@@ -174,6 +175,7 @@ internal sealed class AutoPlayController : IDisposable
         {
             acted = false;
             riichiFired = false;
+            chiHold = false;
             popupAttempts = 0;
             actAtTick = now + DelayFor(state);
             stateSince = now;
@@ -244,7 +246,13 @@ internal sealed class AutoPlayController : IDisposable
     }
 
     /// <summary>Learn the newest opponent discard (the popup does not say which tile it offers). True if a river grew.</summary>
-    private bool TrackDiscards() => tracker.Update(EmjBoardReader.TryReadBoard());
+    private bool TrackDiscards()
+    {
+        BoardSnapshot? board = EmjBoardReader.TryReadBoard();
+        bool read = EmjBoardReader.TryReadHand(out HandSnapshot hand);
+        WaitingHand.Update(EmjBoardReader.ReadStateCode(), hand, read, board);
+        return tracker.Update(board);
+    }
 
     private void DoTurn(bool afterCall)
     {
@@ -359,8 +367,33 @@ internal sealed class AutoPlayController : IDisposable
         return true;
     }
 
+    private bool chiHold;
+    private bool pendingChiHold;
+    private long chiHoldAt;
+    private int chiProbeStep;
+
+    /// <summary>While paused on a multi-shape Chi, log what the game shows (buttons, values, texts) so the shape picker can be learned.</summary>
+    private void ProbeChiPicker()
+    {
+        long[] delays = [400, 2500, 6000];
+        if (chiProbeStep >= delays.Length || Environment.TickCount64 - chiHoldAt < delays[chiProbeStep])
+            return;
+
+        MjLog.Info($"chi picker probe #{chiProbeStep + 1}: state {EmjBoardReader.ReadStateCode()}");
+        EmjAddonDumper.DumpValues();
+        EmjClicker.DumpButtons();
+        EmjAddonDumper.DumpVisibleTexts();
+        chiProbeStep++;
+    }
+
     private void DoCall()
     {
+        if (chiHold)
+        {
+            ProbeChiPicker();
+            return; // a Chi popup is left for the player
+        }
+
         if (popupAttempts >= MaxPopupAttempts)
         {
             MjLog.Warn("call: popup did not accept the fire after retries; yielding to the game timer.");
@@ -373,17 +406,26 @@ internal sealed class AutoPlayController : IDisposable
         if (decision.Option < 0)
             return; // popup not readable yet, or nothing safe to click — wait for the next tick
 
+        pendingChiHold = false;
         if (decision.Reason == "pass")
             decision = MaybeUpgradeToPon(options, decision);
 
         if (EmjActuator.Call(decision.Option))
         {
             popupAttempts++;
+            if (pendingChiHold)
+            {
+                chiHold = true;
+                chiHoldAt = Environment.TickCount64;
+                chiProbeStep = 0; // several chi shapes: the player picks, auto-play stays out of the way
+                MjLog.Info("call: Chi clicked; auto-play is paused so you can choose the shape.");
+            }
+
             MjLog.Info($"call: {decision.Reason} -> [11, {decision.Option}] (attempt {popupAttempts}).");
             if (popupAttempts == 1)
             {
                 bool win = decision.Reason is "accept Ron" or "accept Tsumo";
-                bool meld = decision.Reason.StartsWith("pon", StringComparison.Ordinal);
+                bool meld = decision.Reason.StartsWith("pon", StringComparison.Ordinal) || decision.Reason.StartsWith("chi", StringComparison.Ordinal);
                 Stats.Record(
                     win ? AutoActionKind.Ron : meld ? AutoActionKind.Meld : AutoActionKind.Pass,
                     win ? "Called the win" : meld ? decision.Reason : "Passed a call");
@@ -403,38 +445,61 @@ internal sealed class AutoPlayController : IDisposable
     private CallDecision MaybeUpgradeToPon(IReadOnlyList<ActionOption> options, CallDecision pass)
     {
         int pon = FindOption(options, "Pon");
-        if (pon < 0)
+        int chi = Plugin.Cfg.AutoChi ? FindOption(options, "Chi") : -1;
+        if (pon < 0 && chi < 0)
             return pass;
 
-        // A garbled live read falls back to the last cleanly read waiting hand (an opponent's discard does not change ours).
-        string handNote = string.Empty;
-        if (!EmjBoardReader.TryReadHand(out HandSnapshot snap) || snap.TilesRead != 13 - 3 * snap.MeldCount)
+        // The live read shows 14 tiles during a call popup; use the derived waiting hand (see WaitingHand).
+        EmjBoardReader.TryReadHand(out HandSnapshot liveHand);
+        if (!WaitingHand.TryGet(liveHand, out HandSnapshot snap, out string handSource))
         {
-            HandSnapshot live = snap;
-            if (!EmjBoardReader.TryGetLastGoodWaitingHand(out snap))
-            {
-                WarnOnce($"call: Pon offered but the hand could not be read; passing. live hand '{live.Notation}' read={live.TilesRead} melds={live.MeldCount} visible={live.VisibleNodes}");
-                return pass;
-            }
-
-            MjLog.Info($"call: live hand '{live.Notation}' read={live.TilesRead} melds={live.MeldCount}; using remembered hand '{snap.Notation}' ({EmjBoardReader.LastGoodHandAgeSeconds:0.0}s old)");
-
-            handNote = " (remembered hand)";
+            WarnOnce($"call: Pon offered but the waiting hand could not be worked out; passing. live '{liveHand.Notation}' read={liveHand.TilesRead} melds={liveHand.MeldCount}");
+            return pass;
         }
+
+        string handNote = handSource == "live" ? string.Empty : $" ({handSource} hand)";
 
         BoardSnapshot? board = EmjBoardReader.TryReadBoard();
-        int tile = CallTileResolver.Resolve(tracker.LastDiscard, snap, board, ponOffered: true, tracker.NewestBySeat, out string how);
+        int tile = CallTileResolver.Resolve(tracker.LastDiscard, snap, board, ponOffered: pon >= 0, tracker.NewestBySeat, out string how);
         if (tile < 0)
         {
-            WarnOnce($"call: Pon offered but {how}; passing. hand={snap.Notation} tracked={(tracker.LastDiscard >= 0 ? Tiles.Name(tracker.LastDiscard) : "none")} " +
+            WarnOnce($"call: {(pon >= 0 ? "Pon" : "Chi")} offered but {how}; passing. hand={snap.Notation} tracked={(tracker.LastDiscard >= 0 ? Tiles.Name(tracker.LastDiscard) : "none")} " +
                      $"newest=[{string.Join(",", tracker.NewestBySeat.Select(t => t >= 0 ? Tiles.Name(t) : "-"))}] " +
-                     $"riverEnds=[{string.Join(",", (board?.Rivers ?? []).Select(r => r.Count > 0 ? Tiles.Name(r[^1]) : "-"))}]");
+                     $"rivers: {CallTileResolver.DescribeRivers(board)}");
             return pass;
         }
 
-        bool take = Plugin.Instance.Brain.Current.ShouldPon(Brain.BuildPon(snap, board, tile));
-        MjLog.Info($"call: pon {Tiles.Name(tile)} ({how}{handNote}) -> {(take ? "take" : "pass")} [{Plugin.Instance.Brain.Current.Name}].");
-        return take ? new CallDecision(pon, $"pon {Tiles.Name(tile)}") : pass;
+        if (pon >= 0)
+        {
+            bool take = Plugin.Instance.Brain.Current.ShouldPon(Brain.BuildPon(snap, board, tile));
+            MjLog.Info($"call: pon {Tiles.Name(tile)} ({how}{handNote}) -> {(take ? "take" : "pass")} [{Plugin.Instance.Brain.Current.Name}].");
+            if (take)
+                return new CallDecision(pon, $"pon {Tiles.Name(tile)}");
+        }
+
+        if (chi < 0)
+            return pass;
+
+        // Chi: no suggestion or a top suggestion that is not Chi -> pass; one chi shape -> take it like a pon;
+        // several shapes -> click Chi and hand the choice of shape to the player.
+        IReadOnlyList<MoveOption> ranked = Plugin.Instance.Brain.Current.SuggestCall(Brain.BuildCall(snap, board, tile, options));
+        int chiShapes = ranked.Count(o => o.Kind == MoveKind.Chi);
+        string summary = string.Join(", ", ranked.Select(o => $"{o.Kind} {o.Probability:P0}"));
+        if (ranked.Count == 0 || ranked[0].Kind != MoveKind.Chi)
+        {
+            MjLog.Info($"call: chi {Tiles.Name(tile)} ({how}{handNote}) -> pass (top is not Chi: {(ranked.Count == 0 ? "no suggestion" : summary)}).");
+            return pass;
+        }
+
+        if (chiShapes == 1)
+        {
+            MjLog.Info($"call: chi {Tiles.Name(tile)} ({how}{handNote}) -> take, single shape ({summary}).");
+            return new CallDecision(chi, $"chi {Tiles.Name(tile)}");
+        }
+
+        pendingChiHold = true;
+        MjLog.Info($"call: chi {Tiles.Name(tile)} ({how}{handNote}) -> take, {chiShapes} shapes, pausing for you to choose ({summary}).");
+        return new CallDecision(chi, $"chi {Tiles.Name(tile)} (choose shape)");
     }
 
     private long lastWarnTick;

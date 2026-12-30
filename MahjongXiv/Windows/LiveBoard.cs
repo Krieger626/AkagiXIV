@@ -59,6 +59,7 @@ internal sealed class LiveBoard
 
     /// <summary>Why no call recommendation is shown while a call popup is up (null otherwise); shown in the UI.</summary>
     public string? CallProblem { get; private set; }
+    private string? lastUnknownDiag;
 
     /// <summary>The ranked moves to show: discards on our turn, call options when a popup is up. Empty otherwise.</summary>
     public IReadOnlyList<MoveOption> Options { get; private set; } = Array.Empty<MoveOption>();
@@ -116,14 +117,21 @@ internal sealed class LiveBoard
         Winning = null;
         Table = Present ? EmjBoardReader.TryReadBoard() : null;
         if (!Present)
+        {
             tracker.Reset();
+            WaitingHand.Reset();
+        }
         else
+        {
             tracker.Update(Table);
+        }
 
         HandSnapshot snap = default;
         bool read = Present && EmjBoardReader.TryReadHand(out snap);
         HandRead = read;
         Snapshot = read ? snap : default;
+        if (Present)
+            WaitingHand.Update(State, Snapshot, read, Table);
 
         bool unreadableNow = Present && !read && snap.VisibleNodes > 0;
         if (unreadableNow)
@@ -191,27 +199,38 @@ internal sealed class LiveBoard
 
     private WinningTilesReport? ComputeWinning()
     {
-        int melds = Snapshot.MeldCount;
+        HandSnapshot hand = Snapshot;
         int discard = -1;
-        if (Snapshot.TilesRead == 14 - 3 * melds)
+
+        // Off our turn, and after riichi (the hand is locked and slot 13 is only the draw), the live read can carry an
+        // extra tile. Use the real waiting hand then, so the waits are those of the 13 tiles actually held.
+        bool waiting = Phase != BoardPhase.OurTurn || Table?.OwnRiichi == true;
+        if (waiting)
+        {
+            if (!WaitingHand.TryGet(Snapshot, out hand, out _) || hand.TilesRead != 13 - 3 * hand.MeldCount)
+                return null;
+        }
+        else if (hand.TilesRead == 14 - 3 * hand.MeldCount)
         {
             // 14 tiles: assume the recommended discard (the riichi discard when riichi is advised).
             discard = Decision.Discard >= 0 ? Decision.Discard : BestDiscard;
             if (discard < 0)
                 return null;
         }
-        else if (Snapshot.TilesRead != 13 - 3 * melds)
+        else if (hand.TilesRead != 13 - 3 * hand.MeldCount)
         {
             return null;
         }
 
-        string key = $"{Snapshot.Notation}|{melds}|{discard}|{string.Join(',', Table?.Rivers.Select(r => r.Count) ?? [])}|{Table?.DoraIndicators.Count}";
+        int melds = hand.MeldCount;
+        string key = $"{hand.Notation}|{melds}|{discard}|{string.Join(',', Table?.Rivers.Select(r => r.Count) ?? [])}|{Table?.DoraIndicators.Count}";
         if (key == winKey)
             return cachedWinning;
 
-        int[]? seen = Table?.BuildSeen(Snapshot.Counts, Snapshot.Melds);
-        cachedWinning = WinningTiles.Compute(Snapshot.Counts, discard, Snapshot.Melds, seen, Brain.BuildEvalContext(Snapshot, Table));
+        int[]? seen = Table?.BuildSeen(hand.Counts, hand.Melds);
+        cachedWinning = WinningTiles.Compute(hand.Counts, discard, hand.Melds, seen, Brain.BuildEvalContext(hand, Table));
         winKey = key;
+        return cachedWinning;
         return cachedWinning;
     }
 
@@ -227,34 +246,35 @@ internal sealed class LiveBoard
     {
         IReadOnlyList<ActionOption> offered = EmjBoardReader.ReadActionOptions();
 
-        // The live read can be garbled for a frame or two while the popup animates; our hand is unchanged
-        // by an opponent's discard, so fall back to the last cleanly read waiting hand.
-        HandSnapshot hand = Snapshot;
-        string handNote = string.Empty;
-        if (hand.TilesRead != 13 - 3 * hand.MeldCount)
+        // During a call popup the live read shows 14 tiles (one extra in slot 13), so use the derived waiting hand.
+        if (!WaitingHand.TryGet(Snapshot, out HandSnapshot hand, out string handSource))
         {
-            string detail = $"live hand '{Snapshot.Notation}' read={Snapshot.TilesRead} melds={Snapshot.MeldCount} visible={Snapshot.VisibleNodes} " +
-                            $"slot13={(Snapshot.SlotTiles is { Length: > 13 } ? Snapshot.SlotTiles[13] : -2)}; remembered age {EmjBoardReader.LastGoodHandAgeSeconds:0.0}s";
+            CallProblem = $"couldn't work out your hand (live read {Snapshot.TilesRead} tiles)";
+            return Array.Empty<MoveOption>();
+        }
+
+        if (handSource != "live")
+        {
+            string detail = $"live '{Snapshot.Notation}' read={Snapshot.TilesRead} slot13={(Snapshot.SlotTiles is { Length: > 13 } ? Snapshot.SlotTiles[13] : -2)} -> using {handSource} '{hand.Notation}'";
             if (detail != lastHandDetail)
             {
                 lastHandDetail = detail;
-                MjLog.Info($"call popup hand check: {detail}");
+                MjLog.Info($"call popup hand: {detail}");
             }
-
-            if (!EmjBoardReader.TryGetLastGoodWaitingHand(out hand))
-            {
-                CallProblem = $"couldn't read your hand ({Snapshot.TilesRead} tiles seen)";
-                return Array.Empty<MoveOption>();
-            }
-
-            handNote = "remembered hand";
         }
 
+        string handNote = handSource == "live" ? string.Empty : handSource;
         bool pon = offered.Any(o => o.Label.Contains("Pon", StringComparison.OrdinalIgnoreCase));
         int tile = CallTileResolver.Resolve(tracker.LastDiscard, hand, Table, pon, tracker.NewestBySeat, out string how);
         if (tile < 0)
         {
             CallProblem = how;
+            string diag = $"call popup: offered tile unknown ({how}); hand '{hand.Notation}' tracked={(tracker.LastDiscard >= 0 ? Tiles.Name(tracker.LastDiscard) : "none")} rivers: {CallTileResolver.DescribeRivers(Table)}";
+            if (diag != lastUnknownDiag)
+            {
+                lastUnknownDiag = diag;
+                MjLog.Info(diag);
+            }
             return Array.Empty<MoveOption>();
         }
 

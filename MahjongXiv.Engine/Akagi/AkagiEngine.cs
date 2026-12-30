@@ -210,7 +210,10 @@ public sealed class AkagiEngine(IAkagiScorer scorer, AkagiOptions? options = nul
             else if (id >= 42 && id <= 75)
                 raw.Add(new MoveOption(MoveKind.Kan, input.Tile, p));
             else
-                raw.Add(new MoveOption(MoveKind.Chi, input.Tile, p, chiShapes.First(c => c.Id == id).Name));
+            {
+                var shape = chiShapes.First(c => c.Id == id);
+                raw.Add(new MoveOption(MoveKind.Chi, input.Tile, p, shape.Name, shape.Item2));
+            }
         }
 
         double total = raw.Sum(o => o.Probability);

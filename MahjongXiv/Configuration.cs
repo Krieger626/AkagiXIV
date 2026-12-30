@@ -76,6 +76,9 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public bool AdvanceResultsOnRanked { get; set; }
 
+    /// <summary>Auto-play takes a Chi when the top suggestion is Chi (one shape: automatic; several: it pauses for you). Off: Chi is always passed.</summary>
+    public bool AutoChi { get; set; } = true;
+
     // Auto-play humanized timing (ms). Ranges feed AutoPlayController.DelayFor so the bot never reacts instantly.
     public int TurnDelayMinMs { get; set; } = 700;
     public int TurnDelayMaxMs { get; set; } = 1800;

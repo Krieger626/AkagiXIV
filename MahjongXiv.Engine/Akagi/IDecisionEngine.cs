@@ -15,7 +15,7 @@ public enum MoveKind
 /// <summary>One ranked candidate move with the engine's confidence (0..1, sums to ~1 across a list).</summary>
 /// <param name="Tile">The tile involved (discard, or the called tile); -1 for Pass/Ron/Tsumo.</param>
 /// <param name="Detail">Extra info, e.g. which chi shape.</param>
-public readonly record struct MoveOption(MoveKind Kind, int Tile, double Probability, string? Detail = null);
+public readonly record struct MoveOption(MoveKind Kind, int Tile, double Probability, string? Detail = null, int RunStart = -1);
 
 /// <summary>Which call buttons the popup offers, so only those moves are ranked.</summary>
 public sealed record CallInput
