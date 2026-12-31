@@ -11,6 +11,7 @@ internal enum BoardPhase
     Watching,
     OurTurn,
     CallOffered,
+    ChoosingShape,
     BetweenHands,
 }
 
@@ -60,6 +61,7 @@ internal sealed class LiveBoard
     /// <summary>Why no call recommendation is shown while a call popup is up (null otherwise); shown in the UI.</summary>
     public string? CallProblem { get; private set; }
     private string? lastUnknownDiag;
+    private string? lastHandDump;
 
     /// <summary>The ranked moves to show: discards on our turn, call options when a popup is up. Empty otherwise.</summary>
     public IReadOnlyList<MoveOption> Options { get; private set; } = Array.Empty<MoveOption>();
@@ -167,8 +169,20 @@ internal sealed class LiveBoard
             Report = new HandReport();
         }
 
+        if (Present && HandRead && Phase == BoardPhase.OurTurn)
+        {
+            string dump = $"hand dump: read={Snapshot.TilesRead} melds={Snapshot.MeldCount} '{Snapshot.Notation}' {EmjBoardReader.DescribeHandAndMelds()}";
+            if (dump != lastHandDump)
+            {
+                lastHandDump = dump;
+                MjLog.Info(dump);
+            }
+        }
+
         if (Phase == BoardPhase.CallOffered && HandRead)
             Options = SuggestCall();
+        else if (Phase == BoardPhase.ChoosingShape)
+            Options = cachedCall; // the shape picker is up: keep showing the ranking so you can see which shape the AI prefers
 
         if (HandRead && !HandComplete)
             Winning = ComputeWinning();
@@ -278,6 +292,7 @@ internal sealed class LiveBoard
             return Array.Empty<MoveOption>();
         }
 
+        WaitingHand.NoteOffer(tile, hand);
         string key = $"{Plugin.Cfg.Engine}|{hand.Notation}|{tile}|{string.Join(',', offered.Select(o => o.Label))}";
         if (key == callKey)
             return cachedCall;
@@ -299,6 +314,7 @@ internal sealed class LiveBoard
         {
             6 or 30 => BoardPhase.OurTurn,
             15 => BoardPhase.CallOffered,
+            EmjClicker.ChiPickerState => BoardPhase.ChoosingShape,
             2 or 29 or 32 => BoardPhase.BetweenHands,
             _ => BoardPhase.Watching,
         };

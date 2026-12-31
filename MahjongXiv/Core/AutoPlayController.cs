@@ -164,6 +164,24 @@ internal sealed class AutoPlayController : IDisposable
 
         bool newDiscard = TrackDiscards();
 
+        // The game leaves the call state as soon as Chi is clicked, so the picker snapshots run from here, not from DoCall.
+        if (chiHoldAt > 0)
+            ProbeChiPicker();
+
+        if (chiPickRun >= 0)
+        {
+            long waited = Environment.TickCount64 - chiPickSince;
+            if (waited > 8000)
+            {
+                MjLog.Warn("chi: shape picker not handled in time; leaving the choice to you.");
+                chiPickRun = -1;
+            }
+            else if (state == EmjClicker.ChiPickerState && waited > 400 && EmjClicker.TryClickChiShape(chiPickRun))
+            {
+                chiPickRun = -1;
+            }
+        }
+
         // 6 and 30 are the same "our turn" (our own [15] highlight moves 6->30 mid-discard); don't re-arm between them.
         bool sameTurn = state is 6 or 30 && prevState is 6 or 30;
 
@@ -177,6 +195,7 @@ internal sealed class AutoPlayController : IDisposable
             riichiFired = false;
             chiHold = false;
             popupAttempts = 0;
+            unknownDumped = false;
             actAtTick = now + DelayFor(state);
             stateSince = now;
             stuckWarned = false;
@@ -310,8 +329,16 @@ internal sealed class AutoPlayController : IDisposable
         if (decision.Discard < 0)
             return;
 
-        if (decision.Reason is not ("best value" or "best value + riichi"))
-            MjLog.Info($"turn: {decision.Reason}.");
+        decision = KeepHonorTriplets(decision, snap);
+
+        string turnKey = $"{snap.Notation}|{snap.MeldCount}|{decision.Discard}";
+        if (turnKey != lastTurnKey)
+        {
+            lastTurnKey = turnKey;
+            string melds = string.Join(' ', snap.Melds.Select(m => $"{m.Kind}:{string.Join("", m.Tiles.Select(Tiles.Name))}"));
+            string top = string.Join(", ", (decision.Options ?? Array.Empty<MoveOption>()).Take(4).Select(o => $"{o.Kind} {(o.Tile >= 0 ? Tiles.Name(o.Tile) : "-")} {o.Probability:P0}"));
+            MjLog.Info($"turn: hand '{snap.Notation}' read={snap.TilesRead} melds=[{melds}] -> {(decision.DeclareRiichi ? "riichi + " : "")}discard {Tiles.Name(decision.Discard)} ({decision.Reason}); top: {top}");
+        }
 
         if (decision.DeclareRiichi && EmjActuator.Call(riichiOption))
         {
@@ -328,6 +355,28 @@ internal sealed class AutoPlayController : IDisposable
             acted = true;
             Stats.Record(AutoActionKind.Discard, $"Discarded {Tiles.Name(decision.Discard)}");
         }
+    }
+
+    /// <summary>
+    /// Safety net: never cut a tile out of a concealed triplet (exactly three copies; with all four the spare may go) of East or a dragon. Those are free yaku (and East is
+    /// double wind in some seats), so if the engine picks one anyway, fall back to its best other discard.
+    /// </summary>
+    private static TurnDecision KeepHonorTriplets(TurnDecision decision, in HandSnapshot snap)
+    {
+        static bool Guarded(int t, int[] counts) => (t == 27 || t >= 31) && t < Tiles.TypeCount && counts[t] == 3;
+
+        if (!Guarded(decision.Discard, snap.Counts))
+            return decision;
+
+        foreach (MoveOption o in decision.Options ?? Array.Empty<MoveOption>())
+        {
+            if (o.Kind != MoveKind.Discard || o.Tile < 0 || snap.Counts[o.Tile] <= 0 || Guarded(o.Tile, snap.Counts))
+                continue;
+            MjLog.Warn($"turn: engine wanted to cut {Tiles.Name(decision.Discard)} from a triplet; discarding {Tiles.Name(o.Tile)} instead.");
+            return new TurnDecision(o.Tile, false, decision.Reason + " [triplet kept]", decision.Options);
+        }
+
+        return decision;
     }
 
     /// <summary>
@@ -367,15 +416,21 @@ internal sealed class AutoPlayController : IDisposable
         return true;
     }
 
+    private string? lastTurnKey;
     private bool chiHold;
+    private const long UnknownTileWaitMs = 5000;
+    private bool unknownDumped;
     private bool pendingChiHold;
+    private int pendingPickRun = -1;
+    private int chiPickRun = -1;
+    private long chiPickSince;
     private long chiHoldAt;
     private int chiProbeStep;
 
     /// <summary>While paused on a multi-shape Chi, log what the game shows (buttons, values, texts) so the shape picker can be learned.</summary>
     private void ProbeChiPicker()
     {
-        long[] delays = [400, 2500, 6000];
+        long[] delays = [300];
         if (chiProbeStep >= delays.Length || Environment.TickCount64 - chiHoldAt < delays[chiProbeStep])
             return;
 
@@ -394,6 +449,13 @@ internal sealed class AutoPlayController : IDisposable
             return; // a Chi popup is left for the player
         }
 
+        // State 15 lingers after the popup closes; once it has been answered and the buttons are gone, stop re-clicking.
+        if (popupAttempts > 0 && !EmjBoardReader.IsCallPopupVisible(out _))
+        {
+            acted = true;
+            return;
+        }
+
         if (popupAttempts >= MaxPopupAttempts)
         {
             MjLog.Warn("call: popup did not accept the fire after retries; yielding to the game timer.");
@@ -410,6 +472,9 @@ internal sealed class AutoPlayController : IDisposable
         if (decision.Reason == "pass")
             decision = MaybeUpgradeToPon(options, decision);
 
+        if (decision.Option < 0)
+            return; // the offered tile is not readable yet: wait instead of passing blind
+
         if (EmjActuator.Call(decision.Option))
         {
             popupAttempts++;
@@ -417,8 +482,10 @@ internal sealed class AutoPlayController : IDisposable
             {
                 chiHold = true;
                 chiHoldAt = Environment.TickCount64;
-                chiProbeStep = 0; // several chi shapes: the player picks, auto-play stays out of the way
-                MjLog.Info("call: Chi clicked; auto-play is paused so you can choose the shape.");
+                chiProbeStep = 0;
+                chiPickRun = pendingPickRun; // the shape picker opens next (state 25); the best shape is clicked from OnUpdate
+                chiPickSince = Environment.TickCount64;
+                MjLog.Info("call: Chi clicked; waiting for the shape picker.");
             }
 
             MjLog.Info($"call: {decision.Reason} -> [11, {decision.Option}] (attempt {popupAttempts}).");
@@ -461,6 +528,19 @@ internal sealed class AutoPlayController : IDisposable
 
         BoardSnapshot? board = EmjBoardReader.TryReadBoard();
         int tile = CallTileResolver.Resolve(tracker.LastDiscard, snap, board, ponOffered: pon >= 0, tracker.NewestBySeat, out string how);
+        if (tile < 0 && Environment.TickCount64 - stateSince < UnknownTileWaitMs)
+        {
+            if (!unknownDumped)
+            {
+                unknownDumped = true;
+                MjLog.Info($"call: offered tile unknown ({how}); waiting for the river to update. Popup dump follows.");
+                EmjAddonDumper.DumpValues();
+                EmjAddonDumper.DumpVisibleTexts();
+            }
+
+            return new CallDecision(-1, "offered tile not known yet");
+        }
+
         if (tile < 0)
         {
             WarnOnce($"call: {(pon >= 0 ? "Pon" : "Chi")} offered but {how}; passing. hand={snap.Notation} tracked={(tracker.LastDiscard >= 0 ? Tiles.Name(tracker.LastDiscard) : "none")} " +
@@ -468,6 +548,8 @@ internal sealed class AutoPlayController : IDisposable
                      $"rivers: {CallTileResolver.DescribeRivers(board)}");
             return pass;
         }
+
+        WaitingHand.NoteOffer(tile, snap);
 
         if (pon >= 0)
         {
@@ -498,7 +580,9 @@ internal sealed class AutoPlayController : IDisposable
         }
 
         pendingChiHold = true;
-        MjLog.Info($"call: chi {Tiles.Name(tile)} ({how}{handNote}) -> take, {chiShapes} shapes, pausing for you to choose ({summary}).");
+        MoveOption best = ranked.First(o => o.Kind == MoveKind.Chi);
+        pendingPickRun = best.RunStart;
+        MjLog.Info($"call: chi {Tiles.Name(tile)} ({how}{handNote}) -> take, {chiShapes} shapes, picking {best.Detail} ({summary}).");
         return new CallDecision(chi, $"chi {Tiles.Name(tile)} (choose shape)");
     }
 

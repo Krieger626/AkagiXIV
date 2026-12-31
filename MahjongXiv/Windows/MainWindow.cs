@@ -67,6 +67,7 @@ public sealed class MainWindow : Window, IDisposable
         {
             BoardPhase.OurTurn => ("Your turn", Styling.AccentSoft),
             BoardPhase.CallOffered => ("Call offered", Styling.AccentAmberSoft),
+            BoardPhase.ChoosingShape => ("Choosing Chi shape", Styling.AccentAmberSoft),
             BoardPhase.BetweenHands => ("Between hands", Styling.AccentBlueSoft),
             BoardPhase.Watching => ("Watching the table", Styling.TextDim),
             _ => ("No match open", Styling.TextMuted),
@@ -130,6 +131,7 @@ public sealed class MainWindow : Window, IDisposable
             BoardPhase.OurTurn when board.HandComplete => "Declaring the win",
             BoardPhase.OurTurn => "Playing the turn",
             BoardPhase.CallOffered => board.RonOffered ? "Taking the ron" : "Answering the call",
+            BoardPhase.ChoosingShape => "Choosing the Chi shape",
             BoardPhase.BetweenHands => "Waiting for the next hand",
             BoardPhase.Watching => "Watching the table",
             _ => "Waiting for a match",

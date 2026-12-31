@@ -62,6 +62,65 @@ internal static unsafe class EmjClicker
         return true;
     }
 
+    /// <summary>The game's state code while it shows the Chi shape picker (one button per shape, plus Cancel).</summary>
+    public const int ChiPickerState = 25;
+
+    private const uint ChiPickerNodeId = 52;
+
+    /// <summary>
+    /// Click the Chi shape button whose run starts at <paramref name="runStart"/> (e.g. 6s for 678s). The shape is found
+    /// by the tile pictures on each button (type-1014 nodes inside the picker); never clicks Cancel. False if the picker
+    /// is not up yet or no button matches.
+    /// </summary>
+    public static bool TryClickChiShape(int runStart)
+    {
+        if (!EmjBoardReader.TryGetAddon(out AtkUnitBase* addon))
+            return false;
+
+        AtkResNode* picker = addon->GetNodeById(ChiPickerNodeId);
+        if (picker == null || !picker->IsVisible() || (int)picker->Type < 1000)
+            return false;
+
+        AtkComponentBase* component = ((AtkComponentNode*)picker)->Component;
+        if (component == null)
+            return false;
+
+        AtkUldManager* uld = &component->UldManager;
+        var found = new List<string>();
+        for (int i = 0; i < uld->NodeListCount; i++)
+        {
+            AtkResNode* button = uld->NodeList[i];
+            if (button == null || (int)button->Type != 1014 || !button->IsVisible())
+                continue;
+
+            var tiles = new List<int>();
+            EmjBoardReader.CollectTiles(button, tiles, depth: 0);
+            if (tiles.Count == 0)
+                continue;
+
+            if (tiles.Count >= 9 && tiles.Count % 3 == 0)
+                tiles = tiles.Where((_, k) => k % 3 == 0).ToList(); // each tile has three image layers
+            found.Add($"node {button->NodeId}: {string.Join("", tiles.Select(MahjongXiv.Engine.Tiles.Name))}");
+            if (tiles.Min() != runStart)
+                continue;
+
+            AtkEvent* evt = PickClickEvent(addon, button);
+            if (evt == null)
+            {
+                MjLog.Warn($"chi: shape button node {button->NodeId} has no click event.");
+                return false;
+            }
+
+            var data = new AtkEventData();
+            addon->ReceiveEvent(evt->State.EventType, (int)evt->Param, evt, &data);
+            MjLog.Info($"chi: picked shape starting {MahjongXiv.Engine.Tiles.Name(runStart)} (node {button->NodeId}, param {evt->Param}).");
+            return true;
+        }
+
+        MjLog.Info($"chi: no shape button matched {MahjongXiv.Engine.Tiles.Name(runStart)} yet; buttons seen: {(found.Count == 0 ? "none" : string.Join("; ", found))}.");
+        return false;
+    }
+
     private static bool resultButtonsLogged;
 
     /// <summary>Dump the result screen's controls once per session, to find the hand-change button.</summary>

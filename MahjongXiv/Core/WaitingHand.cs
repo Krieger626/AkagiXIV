@@ -20,11 +20,40 @@ internal static class WaitingHand
     private static int[]? prevOwn;
     private static int prevOwnLen = -1;
 
+    // Own calls this hand. The game leaves stale tile textures in hand slots after a call, so the number of calls is
+    // counted here (entering state 28 = the discard after a call) and the hand reader trims to the real tile count.
+    private static int prevState = -1;
+    private static int lastCallOwnLen = -1;
+    private static bool pendingMeldInfer;
+    private static readonly List<Engine.Meld> trackedMelds = new();
+    private static int lastOffer = -1;
+    private static int[]? preCallCounts;
+
+    /// <summary>Calls we have made this hand (Pon/Chi/Kan), counted from the game's post-call state.</summary>
+    public static int OwnCalls { get; private set; }
+
+    /// <summary>Melds of ours worked out from the hand before and after a call (may be fewer than <see cref="OwnCalls"/>).</summary>
+    public static IReadOnlyList<Engine.Meld> TrackedMelds => trackedMelds;
+
     public static void Reset()
     {
         hasTurn = hasDerived = false;
         turnOwnLen = prevOwnLen = -1;
         prevOwn = null;
+        OwnCalls = 0;
+        prevState = -1;
+        lastCallOwnLen = -1;
+        pendingMeldInfer = false;
+        trackedMelds.Clear();
+        lastOffer = -1;
+        preCallCounts = null;
+    }
+
+    /// <summary>A call popup offered <paramref name="tile"/> while our waiting hand was <paramref name="waiting"/>.</summary>
+    public static void NoteOffer(int tile, in HandSnapshot waiting)
+    {
+        lastOffer = tile;
+        preCallCounts = waiting.Counts is null ? null : (int[])waiting.Counts.Clone();
     }
 
     /// <summary>Feed the latest reads. Safe to call from several places each frame.</summary>
@@ -37,6 +66,19 @@ internal static class WaitingHand
         }
 
         int ownLen = board is { Rivers.Count: > 0 } ? board.Rivers[MjConstants.SelfIndex].Count : -1;
+
+        // Entering state 28 after we have discarded since the last call = a new call of ours.
+        if (state == 28 && prevState != 28 && ownLen >= 0 && ownLen > lastCallOwnLen)
+        {
+            OwnCalls++;
+            lastCallOwnLen = ownLen;
+            pendingMeldInfer = true;
+            MjLog.Info($"own call #{OwnCalls} detected (offered tile {(lastOffer >= 0 ? Engine.Tiles.Name(lastOffer) : "unknown")}).");
+        }
+
+        prevState = state;
+        if (pendingMeldInfer && state == 28 && live.SlotTiles is not null)
+            InferMeld(live);
 
         // Our own newest discard: the tile whose count went up in our river.
         int ownNewest = -1;
@@ -73,6 +115,48 @@ internal static class WaitingHand
             derived = new HandSnapshot(counts, aka, counts.Sum(), EmjBoardReader.ToNotation(counts),
                 turnHand.SlotTiles, turnHand.SlotIcons, turnHand.Melds, turnHand.VisibleNodes);
             hasDerived = true;
+        }
+    }
+
+    /// <summary>
+    /// Work out the meld just made: hand before the call minus the real hand after it (the first slots, left to right)
+    /// is what went into the meld, plus the offered tile.
+    /// </summary>
+    private static void InferMeld(in HandSnapshot live)
+    {
+        pendingMeldInfer = false;
+        int n = 14 - 3 * OwnCalls;
+        if (preCallCounts is null || lastOffer < 0 || n <= 0 || n > 13)
+            return;
+
+        var post = new int[Engine.Tiles.TypeCount];
+        for (int i = 0; i < n && i < live.SlotTiles.Length; i++)
+            if (live.SlotTiles[i] is >= 0 and < Engine.Tiles.TypeCount)
+                post[live.SlotTiles[i]]++;
+
+        var tiles = new List<int> { lastOffer };
+        bool ok = true;
+        for (int t = 0; t < post.Length; t++)
+        {
+            int removed = preCallCounts[t] - post[t];
+            if (removed < 0) { ok = false; break; }
+            for (int k = 0; k < removed; k++)
+                tiles.Add(t);
+        }
+
+        if (ok && Engine.Meld.TryClassify(tiles, out Engine.Meld meld))
+        {
+            trackedMelds.Add(meld);
+            MjLog.Info($"own meld inferred: {meld.Kind} {string.Join("", meld.Tiles.Select(Engine.Tiles.Name))} (hand before '{EmjBoardReader.ToNotation(preCallCounts)}').");
+        }
+        else if (preCallCounts[lastOffer] >= 2)
+        {
+            trackedMelds.Add(new Engine.Meld(Engine.MeldKind.Pon, new[] { lastOffer, lastOffer, lastOffer }));
+            MjLog.Warn($"own meld: slots did not match the hand before the call; assuming Pon of {Engine.Tiles.Name(lastOffer)}.");
+        }
+        else
+        {
+            MjLog.Warn("own meld: could not work out the called set.");
         }
     }
 

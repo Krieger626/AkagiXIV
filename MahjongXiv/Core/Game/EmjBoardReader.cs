@@ -197,6 +197,7 @@ internal static unsafe class EmjBoardReader
         Array.Fill(icons, -1);
         int read = 0;
         int visible = 0;
+        float slotX13 = 0;
 
         for (int i = 0; i < 14; i++)
         {
@@ -209,6 +210,8 @@ internal static unsafe class EmjBoardReader
                 continue;
 
             visible++;
+            if (i == 13)
+                slotX13 = node->X;
             string? path = ReadHandTileTexture(node);
             if (EmjTiles.TryIconId(path, out int iconId) && EmjTiles.TryFromIconId(iconId, out int tile, out bool isAka))
             {
@@ -220,13 +223,86 @@ internal static unsafe class EmjBoardReader
             }
         }
 
-        snapshot = new HandSnapshot(counts, akaByType, read, ToNotation(counts), slots, icons, ReadMelds(addon), visible);
+        IReadOnlyList<Meld> melds = ReadMelds(addon);
+
+        // After a call the game leaves stale tile textures in the slots past the real hand. The real concealed tiles are the
+        // first slots, left to right (14-3m right after the call, 13-3m while waiting, plus the draw slot on our turn).
+        int m = melds.Count;
+        if (m > 0)
+        {
+            int state = ReadStateCode();
+            bool ourTurn = state is 6 or 30;
+            // The drawn tile sits just right of the hand (x = 42 * concealed tiles + 10). Right after a call there is no draw,
+            // and slot 13 keeps a stale tile at a different x, so a draw is only believed at the expected position.
+            bool drawHere = ourTurn && slots[13] >= 0 && Math.Abs(slotX13 - (42 * (13 - 3 * m) + 10)) < 4;
+            int keep = state == 28 || (ourTurn && !drawHere) ? 14 - 3 * m : 13 - 3 * m;
+            Array.Clear(counts);
+            Array.Clear(akaByType);
+            read = 0;
+            for (int i = 0; i < 14; i++)
+            {
+                bool inHand = i < keep || (drawHere && i == 13);
+                if (!inHand || slots[i] < 0)
+                    continue;
+                counts[slots[i]]++;
+                if (EmjTiles.TryFromIconId(icons[i], out _, out bool isAka) && isAka)
+                    akaByType[slots[i]]++;
+                read++;
+            }
+        }
+
+        snapshot = new HandSnapshot(counts, akaByType, read, ToNotation(counts), slots, icons, melds, visible);
         if (read > 0 && read == 13 - 3 * snapshot.MeldCount)
         {
             lastGood13 = snapshot;
             lastGood13At = Environment.TickCount64;
         }
         return read > 0;
+    }
+
+    /// <summary>
+    /// Diagnostic: every hand slot with its visibility, alpha, position and decoded tile, plus each of our meld
+    /// containers with the raw tiles found in it. Used to learn how the game lays out a hand after a call.
+    /// </summary>
+    public static string DescribeHandAndMelds()
+    {
+        if (!TryGetAddon(out AtkUnitBase* addon))
+            return "no addon";
+
+        var sb = new System.Text.StringBuilder("slots: ");
+        for (int i = 0; i < 14; i++)
+        {
+            uint id = i < MjConstants.HandTileNodeIds.Length ? MjConstants.HandTileNodeIds[i] : MjConstants.DrawnTileNodeId;
+            AtkResNode* node = addon->GetNodeById(id);
+            if (node == null)
+            {
+                sb.Append($"[{i}:none] ");
+                continue;
+            }
+
+            string tile = "?";
+            string? path = ReadHandTileTexture(node);
+            if (EmjTiles.TryIconId(path, out int iconId) && EmjTiles.TryFromIconId(iconId, out int t, out _))
+                tile = Tiles.Name(t);
+            sb.Append($"[{i}:{(node->IsVisible() ? "V" : "h")} a{node->Color.A} x{node->X:0} {tile}] ");
+        }
+
+        sb.Append("| melds: ");
+        foreach (uint id in MjConstants.MeldGroupNodeIds)
+        {
+            AtkResNode* container = addon->GetNodeById(id);
+            if (container == null)
+            {
+                sb.Append($"[{id}:none] ");
+                continue;
+            }
+
+            var tiles = new List<int>();
+            CollectTiles(container, tiles, depth: 0);
+            sb.Append($"[{id}:{(container->IsVisible() ? "V" : "h")} {string.Join(' ', tiles.Select(Tiles.Name))}] ");
+        }
+
+        return sb.ToString();
     }
 
     private static HandSnapshot lastGood13;
@@ -476,6 +552,15 @@ internal static unsafe class EmjBoardReader
             tiles.Clear();
             CollectTiles(container, tiles, depth: 0);
 
+            // Each tile of a meld container carries three image layers, so a pon reads as nine textures (111222333).
+            if (tiles.Count >= 9 && tiles.Count % 3 == 0)
+            {
+                var collapsed = new List<int>();
+                for (int i = 0; i + 2 < tiles.Count; i += 3)
+                    collapsed.Add(tiles[i]);
+                tiles = collapsed;
+            }
+
             if (Meld.TryClassify(tiles, out Meld meld))
                 melds.Add(meld);
         }
@@ -484,7 +569,7 @@ internal static unsafe class EmjBoardReader
     }
 
     /// <summary>Walk a node subtree, appending the tile index of every decodable tile texture found.</summary>
-    private static void CollectTiles(AtkResNode* node, List<int> tiles, int depth)
+    internal static void CollectTiles(AtkResNode* node, List<int> tiles, int depth)
     {
         if (node == null || depth > MjConstants.NodeWalkMaxDepth || !node->IsVisible())
             return;
